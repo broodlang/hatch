@@ -144,6 +144,32 @@ server → client   {"topic":"room:lobby","event":"reply","ref":"1","status":"ok
 nothing else, which is what lets a client await one join while other topics' pushes stream past
 it on the same socket.
 
+## Binary messages
+
+Channels speak JSON, but a picture, audio or a packed array is wasted as base64 inside it.
+So a socket also carries binary frames, both ways, opt-in:
+
+```lisp
+(defchannel
+  (join (topic params socket) [:ok socket])
+  ;; a binary frame from the client: it names no topic, so every channel the socket has
+  ;; joined that has this clause sees it (`bytes`), and answers what `on` answers
+  (on-binary (data socket)
+    (do
+      (broadcast-binary-from socket data)  ; to the topic's other clients, as binary
+      [:noreply socket])))
+```
+
+- `broadcast-binary`, `broadcast-binary-from` and `broadcast-binary-to` send `bytes` to a
+  topic's clients. A binary broadcast passes `handle-out` as the event `"binary"` with the bytes
+  as its payload, so a channel still decides who sees it; one that answers
+  `[:push "binary" bytes socket]` sends it as one binary frame.
+- `push-binary` sends `bytes` to this client only, in order with the other pushes.
+- A channel without `on-binary` ignores a client's binary frame, as before.
+
+A binary message has no envelope: put the routing it needs (a kind, an id) in its own first
+bytes, and in the browser set `socket.binaryType = "arraybuffer"`.
+
 ## The browser client
 
 ```js

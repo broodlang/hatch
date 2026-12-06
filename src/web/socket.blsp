@@ -173,6 +173,11 @@
   failed — see `send-frame`."
   (send-frame sock (text-frame (encode message))))
 
+(defn send-binary (sock data)
+  "Send `data` (`bytes`) as one binary frame. True on success, false if the write failed — see
+  `send-frame`."
+  (send-frame sock (binary-frame data)))
+
 (defn close-socket (sock)
   "Send a close frame and close the TCP socket. Best-effort throughout — the peer may already
   be gone, so a failed write here is never itself an error.
@@ -192,12 +197,19 @@
   (send (self) [:push-effect message])
   nil)
 
+(defn queue-binary-push (data)
+  "`queue-push` for a binary message: `data` (`bytes`) queued for the client as one binary
+  frame, in order with the other pushes."
+  (send (self) [:push-binary data])
+  nil)
+
 (defn flush-pushes (sock)
   "Write every message `queue-push` left in this process's mailbox. Non-blocking: it pulls only
   pushes, leaving frames, ticks and out-of-band messages where they are, and returns the moment
   none remain."
   (receive
     ([:push-effect message] (do (send-msg sock message) (flush-pushes sock)))
+    ([:push-binary data] (do (send-binary sock data) (flush-pushes sock)))
     (after 0 nil)))
 
 ; ---- out-of-band delivery ----
@@ -325,4 +337,6 @@
     ; queued by something other than a handler run from this loop — write it now
     ([:push-effect pushed]
       (if (send-msg sock pushed) (recv-step sock buf watchdog) [:closed :closed]))
+    ([:push-binary data]
+      (if (send-binary sock data) (recv-step sock buf watchdog) [:closed :closed]))
     (_ [:control message buf])))

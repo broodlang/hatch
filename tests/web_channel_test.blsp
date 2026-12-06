@@ -123,6 +123,13 @@
       (push socket "info-seen" {:marker (get msg :marker)})
       [:noreply socket]))
 
+  ; a binary frame from the client: sent back to it with a 0 in front, so a test can see that
+  ; on-binary was reached and push-binary answered in binary
+  (on-binary (data socket)
+    (do
+      (push-binary socket (bytes/append [(bytes [0]) data]))
+      [:noreply socket]))
+
   ; drop a broadcast the sender addressed to nobody in particular
   (handle-out (event payload socket)
     (if (= event "hidden") [:noreply socket] [:push event payload socket])))
@@ -227,6 +234,18 @@
         ;; machine. A miss is raised as a socket failure rather than returned, so it can't
         ;; fail as "the server sent the wrong frame".
         (after 10000 [:timeout (bytes [])])))))
+
+(defn masked-binary-frame (data)
+  "A masked client binary frame carrying `data` (mask key all zeros), up to 125 bytes."
+  (bytes/append [130 (+ 128 (count data)) 0 0 0 0 data]))
+
+(defn read-raw-frame (sock buf)
+  "Block until one complete short server frame is buffered; `[opcode payload remainder]`."
+  (if (and (>= (count buf) 2) (>= (count buf) (+ 2 (bytes/at buf 1))))
+    [(bit/and (bytes/at buf 0) 15) (bytes/slice buf 2 (+ 2 (bytes/at buf 1))) (bytes/slice buf (+ 2 (bytes/at buf 1)) (count buf))]
+    (receive
+      ([:tcp ^sock chunk] (read-raw-frame sock (bytes/append buf chunk)))
+      (after 10000 (error "test: no frame from the channel socket (timeout)")))))
 
 (defn expect-frame (sock buf)
   (let (result (read-frame sock buf)
@@ -371,6 +390,36 @@
 ;;
 ;; Both found by review after the first version shipped: `defchannel` documented a
 ;; `handle-info` clause that nothing ever called, and a client could join topics without limit.
+
+(describe "binary messages"
+  (test "the clause defaults: a channel without on-binary keeps its socket"
+    (let (s (new-socket "t" nil))
+      (assert= (first (handle-binary (bytes [1 2]) s)) :noreply)))
+  (test "a binary frame builder: opcode 2, the bytes as they are"
+    (let (frame (binary-frame (bytes [7 8 9])))
+      (assert= (bytes/at frame 0) 130)
+      (assert= (bytes/at frame 1) 3)
+      (assert= (bytes/slice frame 2 5) (bytes [7 8 9]))))
+  :isolated (test "a client's binary frame reaches on-binary, and push-binary answers in binary"
+    (register-channel "e2e:*" (fn () (live-channel-spec)))
+    (let (answer (with-socket
+                   (fn (client)
+                     (tcp/send client (masked-text-frame "{\"topic\":\"e2e:b1\",\"event\":\"join\",\"ref\":\"j\"}"))
+                     (let (after-join (second (expect-frame client (bytes []))))
+                       (tcp/send client (masked-binary-frame (bytes [80 1 2 3])))
+                       (read-raw-frame client after-join)))))
+      (assert= (first answer) 2)
+      (assert= (second answer) (bytes [0 80 1 2 3]))))
+  (test "a binary broadcast reaches a joined client as a binary frame, through handle-out"
+    (register-channel "e2e:*" (fn () (live-channel-spec)))
+    (let (answer (with-socket
+                   (fn (client)
+                     (tcp/send client (masked-text-frame "{\"topic\":\"e2e:b2\",\"event\":\"join\",\"ref\":\"j\"}"))
+                     (let (after-join (second (expect-frame client (bytes []))))
+                       (broadcast-binary-to "e2e:b2" (bytes [9 9 9]))
+                       (read-raw-frame client after-join)))))
+      (assert= (first answer) 2)
+      (assert= (second answer) (bytes [9 9 9])))))
 
 (describe "an out-of-band message reaches handle-info"
   :isolated

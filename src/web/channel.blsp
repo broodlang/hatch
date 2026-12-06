@@ -50,6 +50,15 @@
   `[:push event payload socket]` (the default when the clause is absent) or `[:noreply socket]`
   to drop it.
 
+  **Binary messages.** Channels speak JSON, but a picture, audio or a packed array is wasted
+  as base64 inside it. A client may send a binary frame: it carries no topic, so it goes to
+  the `on-binary` clause of every channel this socket has joined (a channel without one
+  ignores it, as before), answering what `on` answers. `broadcast-binary` and
+  `broadcast-binary-from` send bytes to a topic's clients, through `handle-out` as the event
+  `\"binary\"` with the bytes as its payload (so a channel can still choose who sees them),
+  arriving as one binary frame; `push-binary` sends to this client only. A binary message has
+  no envelope: put whatever routing it needs in its own first bytes.
+
   There is no `deflive`-style model here and nothing is rendered: `socket` carries the
   topic, the connection's read-only Conn, and whatever `assign` has put in its assigns."
   ; recv / send-msg / queue-push / close-socket / start-watchdog / json-decode — the socket
@@ -83,7 +92,7 @@
   (->string (s) (str "#<channel-socket " (channel-socket-topic s) ">")))
 
 ;; What `defchannel` produces, a record by the same argument as the socket.
-(defrecord channel-spec (join handle-in handle-info handle-out terminate))
+(defrecord channel-spec (join handle-in handle-info handle-out terminate handle-binary))
 
 (impl Display web/channel/channel-spec (->string (_spec) "#<channel-spec>"))
 
@@ -277,6 +286,38 @@
   does not have one. Returns nil."
   (pubsub/broadcast topic (message topic event payload))
   nil)
+
+(defn binary-message (topic data)
+  "The map a binary broadcast carries on a pubsub topic: a `message` whose event is
+  `\"binary\"` and whose payload is the `bytes`, marked `:hatch/binary` so a socket sends it as
+  a binary frame.
+
+  (get (hatch/web/channel/binary-message \"t\" (bytes [1])) :event) ;=> \"binary\"
+  (get (hatch/web/channel/binary-message \"t\" (bytes [1])) :hatch/binary) ;=> true"
+  (assoc (message topic "binary" data) :hatch/binary true))
+
+(defn broadcast-binary (socket data)
+  "From inside a channel handler, send `data` (`bytes`) to every client joined to this
+  socket's topic, this one included, as one binary frame each. Returns nil."
+  (pubsub/broadcast (channel-socket-topic socket) (binary-message (channel-socket-topic socket) data))
+  nil)
+
+(defn broadcast-binary-from (socket data)
+  "Like `broadcast-binary`, but skips the sending socket. Returns nil."
+  (pubsub/broadcast-from (channel-socket-topic socket) (binary-message (channel-socket-topic socket) data))
+  nil)
+
+(defn broadcast-binary-to (topic data)
+  "Broadcast `data` (`bytes`) to `topic`'s clients from anywhere, as one binary frame each.
+  Returns nil."
+  (pubsub/broadcast topic (binary-message topic data))
+  nil)
+
+(defn push-binary (_socket data)
+  "From inside a channel handler, send `data` (`bytes`) to THIS client only, as one binary
+  frame, in order with the other pushes. (`_socket` for the shape of `push`: the socket process
+  is `(self)`.) Returns nil."
+  (web/socket/queue-binary-push data))
 
 (defn push (socket event payload)
   "From inside a channel handler, send `event`/`payload` to THIS client only — the private
@@ -499,10 +540,27 @@
         (match result
           ([:push event payload socket2]
             (do
-              (web/socket/send-msg sock (message topic event payload))
+              ;; a binary broadcast, passed on as bytes, goes out as a binary frame
+              (if (and (get msg :hatch/binary) (= event "binary") (bytes? payload))
+                (web/socket/send-binary sock payload)
+                (web/socket/send-msg sock (message topic event payload)))
               (assoc joined topic (assoc entry :socket socket2))))
           ([:noreply socket2] (assoc joined topic (assoc entry :socket socket2)))
           (_ joined))))))
+
+(defn- handle-client-binary (sock joined data)
+  "A binary frame from the client. It names no topic, so every joined channel's `on-binary`
+  sees it (a channel without one ignores it); results fold as an event's do, with no ref."
+  (fold (vec (keys joined)) joined
+    (fn (acc topic)
+      (let (entry (get acc topic))
+        (if (nil? entry)
+          acc
+          (let (socket (get entry :socket)
+                result (try
+                         ((channel-spec-handle-binary (get entry :spec)) data socket)
+                         (catch e (channel-error "binary" topic e [:noreply socket]))))
+            (apply-result sock topic nil result acc)))))))
 
 (defn- socket-control (sock joined msg)
   "One non-socket message delivered to the socket process; returns the joined table. An
@@ -522,11 +580,12 @@
   the next message (`web/socket/recv` flushes queued pushes first, answers pings, kicks the
   watchdog on every client frame and reports its reap), route it, carry the joined table on.
 
-  A binary frame is liveness and nothing more — channels are a JSON protocol."
+  A binary frame goes to the joined channels' `on-binary` (`handle-client-binary`)."
   (match (web/socket/recv sock buf watchdog)
     ([:text payload remainder]
       (socket-loop sock conn (socket-dispatch sock conn joined payload) remainder watchdog))
-    ([:binary _ remainder] (socket-loop sock conn joined remainder watchdog))
+    ([:binary payload remainder]
+      (socket-loop sock conn (handle-client-binary sock joined payload) remainder watchdog))
     ([:control msg remainder]
       (socket-loop sock conn (socket-control sock joined msg) remainder watchdog))
     ([:closed reason] (shutdown sock joined reason))))
@@ -597,9 +656,10 @@
       (handle-info (msg socket) …)         ; optional — a message sent to the socket process
       (handle-out (event payload socket) …) ; optional — a broadcast on its way to this client
       (terminate (reason socket) …)        ; optional — cleanup on leave/disconnect
+      (on-binary (data socket) …)          ; optional — a binary frame from the client (`bytes`)
 
-  `join` answers `[:ok socket]`, `[:ok payload socket]` or `[:error payload]`; `on` and
-  `handle-info` answer `[:noreply socket]`, `[:reply payload socket]` or `[:stop reason socket]`;
+  `join` answers `[:ok socket]`, `[:ok payload socket]` or `[:error payload]`; `on`,
+  `on-binary` and `handle-info` answer `[:noreply socket]`, `[:reply payload socket]` or `[:stop reason socket]`;
   `handle-out` answers `[:push event payload socket]` or `[:noreply socket]`.
 
   **`join` is required, and that is deliberate.** Every other clause here has a sensible
@@ -609,7 +669,8 @@
   an open door that looks exactly like a closed one. A missing clause is an error at expansion
   rather than a permissive default at runtime.
 
-  Expands to `join` / `handle-in` / `handle-info` / `handle-out` / `terminate` plus a
+  Expands to `join` / `handle-in` / `handle-info` / `handle-out` / `terminate` /
+  `handle-binary` plus a
   `live-channel-spec` thunk, which `(channel pattern module)` in a router registers."
   (let (clause (fn (tag) (macro/clause "defchannel" tag clauses))
         join-clause (clause 'join)
@@ -639,12 +700,17 @@
         (list 'out-event 'out-payload 'out-socket)
         (vector :push 'out-event 'out-payload 'out-socket))
       (macro/optional-defn (clause 'terminate) 'terminate (list 'term-reason 'term-socket) nil)
+      ; Absent → a binary frame is ignored, as it was before channels took binary.
+      (macro/optional-defn (clause 'on-binary)
+        'handle-binary
+        (list 'binary-data 'binary-socket)
+        (vector :noreply 'binary-socket))
       ;; Positional, in `channel-spec`'s declared field order — change one and change the
       ;; other. A 0-arg thunk, so a hot reload is picked up by re-resolving the names.
       (list 'defn
         'live-channel-spec
         (list)
-        (list 'web/channel/channel-spec 'join 'handle-in 'handle-info 'handle-out 'terminate)))))
+        (list 'web/channel/channel-spec 'join 'handle-in 'handle-info 'handle-out 'terminate 'handle-binary)))))
 
 ; ---- the browser client ----
 ;
