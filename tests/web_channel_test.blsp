@@ -103,6 +103,12 @@
   (join (topic params socket)
     (cond
       (= (get params "token") "bad") [:error {:reason "unauthorized"}]
+      ; a change made while the join is being decided, told to the topic: the joining socket
+      ; must hear it too (it is subscribed before its join runs)
+      (= (get params "during") true)
+        (do
+          (broadcast-to topic "during-join" {:seen true})
+          [:ok {:joined topic} (assign socket {:user "during"})])
       else [:ok {:joined topic} (assign socket {:user (get params "user" "anon")})]))
 
   (on "echo" (params socket) [:reply {:said (get params "text")} socket])
@@ -301,6 +307,18 @@
       (assert= (includes? text "unauthorized") true))
     ; the socket refused the join, so nothing is left subscribed to the topic
     (assert= (empty? (pubsub/subscribers "e2e:room")) true))
+
+  (test "a broadcast made while the join runs reaches the joining socket, after its reply"
+    (register-channel "e2e:*" (fn () (live-channel-spec)))
+    (let (text (with-socket (fn (client)
+                              (tcp/send client
+                                (masked-text-frame "{\"topic\":\"e2e:during\",\"event\":\"join\",\"payload\":{\"during\":true},\"ref\":\"j\"}"))
+                              (let ([reply after-join] (expect-frame client (bytes [])))
+                                (do
+                                  (assert= (includes? reply "\"status\":\"ok\"") true)
+                                  (first (expect-frame client after-join)))))))
+      (assert= (includes? text "during-join") true)
+      (assert= (includes? text "e2e:during") true)))
 
   (test "an event reaches the joined channel's `on` clause and replies on its ref"
     (register-channel "e2e:*" (fn () (live-channel-spec)))

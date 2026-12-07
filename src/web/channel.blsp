@@ -427,6 +427,12 @@
                        ((get entry :spec))
                        (catch e (channel-error "spec" topic e nil)))
                 socket (new-socket topic conn)
+                ;; Subscribed BEFORE the channel's `join` runs, so no broadcast falls between the
+                ;; join's answer (a snapshot of the state, say) and the subscription: one sent
+                ;; meanwhile waits in this socket's mailbox and is delivered, through `handle-out`,
+                ;; once the topic is joined. A refused join unsubscribes again, and what came for it
+                ;; meanwhile is dropped (`handle-broadcast` drops a topic not joined).
+                _ (when spec (pubsub/subscribe topic))
                 result (if (nil? spec)
                          [:error {:reason "channel unavailable"}]
                          (try
@@ -434,26 +440,26 @@
                            (catch e
                              (channel-error "join" topic e [:error {:reason "join failed"}])))))
             (match result
-              ; `[:ok socket]` / `[:ok payload socket]` — joined. Subscribe AFTER the channel
-              ; has agreed to the join, so a refused join leaves no subscription behind.
+              ; `[:ok socket]` / `[:ok payload socket]` — joined (subscribed above, before the
+              ; callback). A refused join unsubscribes, so it leaves no subscription behind.
               ([:ok socket2]
                 (do
-                  (pubsub/subscribe topic)
                   (when ref (web/socket/send-msg sock (reply-frame topic ref "ok" {})))
                   (assoc joined topic {:spec spec :socket socket2})))
               ([:ok payload socket2]
                 (do
-                  (pubsub/subscribe topic)
                   (when ref (web/socket/send-msg sock (reply-frame topic ref "ok" payload)))
                   (assoc joined topic {:spec spec :socket socket2})))
               ([:error payload]
                 (do
+                  (when spec (pubsub/unsubscribe topic))
                   (when ref (web/socket/send-msg sock (reply-frame topic ref "error" payload)))
                   joined))
               ;; A join that answers something else has not said yes, and the safe reading of
               ;; "not yes" on an authorization decision is no.
               (_
                 (do
+                  (when spec (pubsub/unsubscribe topic))
                   (when ref
                     (web/socket/send-msg sock
                       (reply-frame topic ref "error" {:reason "join refused"})))
