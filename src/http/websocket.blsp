@@ -475,6 +475,7 @@
                     (bytes/slice buf start end)
                     (bytes/slice buf end buflen)])))))))
 
+(sig unmask-raw (bytes bytes -> bytes))
 (defn unmask-raw (key payload)
   "A raw frame's `payload` unmasked with its 4-byte `key` (`parse-raw-frame`): for the short
   parts an app must read itself.

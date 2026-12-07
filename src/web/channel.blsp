@@ -293,12 +293,14 @@
 (defn broadcast-binary (socket data)
   "From inside a channel handler, send `data` (`bytes`) to every client joined to this
   socket's topic, this one included, as one binary frame each. Returns nil."
-  (pubsub/broadcast (channel-socket-topic socket) (binary-message (channel-socket-topic socket) data))
+  (pubsub/broadcast (channel-socket-topic socket)
+    (binary-message (channel-socket-topic socket) data))
   nil)
 
 (defn broadcast-binary-from (socket data)
   "Like `broadcast-binary`, but skips the sending socket. Returns nil."
-  (pubsub/broadcast-from (channel-socket-topic socket) (binary-message (channel-socket-topic socket) data))
+  (pubsub/broadcast-from (channel-socket-topic socket)
+    (binary-message (channel-socket-topic socket) data))
   nil)
 
 (defn broadcast-binary-to (topic data)
@@ -545,7 +547,8 @@
 (defn- handle-client-binary (sock joined data)
   "A binary frame from the client. It names no topic, so every joined channel's `on-binary`
   sees it (a channel without one ignores it); results fold as an event's do, with no ref."
-  (fold (vec (keys joined)) joined
+  (fold (vec (keys joined))
+    joined
     (fn (acc topic)
       (let (entry (get acc topic))
         (if (nil? entry)
@@ -704,7 +707,8 @@
       (list 'defn
         'live-channel-spec
         (list)
-        (list 'web/channel/channel-spec 'join 'handle-in 'handle-info 'handle-out 'terminate 'handle-binary)))))
+        (list 'web/channel/channel-spec
+          'join 'handle-in 'handle-info 'handle-out 'terminate 'handle-binary)))))
 
 ; ---- the browser client ----
 ;

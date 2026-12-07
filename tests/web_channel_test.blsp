@@ -242,7 +242,9 @@
 (defn read-raw-frame (sock buf)
   "Block until one complete short server frame is buffered; `[opcode payload remainder]`."
   (if (and (>= (count buf) 2) (>= (count buf) (+ 2 (bytes/at buf 1))))
-    [(bit/and (bytes/at buf 0) 15) (bytes/slice buf 2 (+ 2 (bytes/at buf 1))) (bytes/slice buf (+ 2 (bytes/at buf 1)) (count buf))]
+    [(bit/and (bytes/at buf 0) 15)
+      (bytes/slice buf 2 (+ 2 (bytes/at buf 1)))
+      (bytes/slice buf (+ 2 (bytes/at buf 1)) (count buf))]
     (receive
       ([:tcp ^sock chunk] (read-raw-frame sock (bytes/append buf chunk)))
       (after 10000 (error "test: no frame from the channel socket (timeout)")))))
@@ -402,22 +404,22 @@
       (assert= (bytes/slice frame 2 5) (bytes [7 8 9]))))
   :isolated (test "a client's binary frame reaches on-binary, and push-binary answers in binary"
     (register-channel "e2e:*" (fn () (live-channel-spec)))
-    (let (answer (with-socket
-                   (fn (client)
-                     (tcp/send client (masked-text-frame "{\"topic\":\"e2e:b1\",\"event\":\"join\",\"ref\":\"j\"}"))
-                     (let (after-join (second (expect-frame client (bytes []))))
-                       (tcp/send client (masked-binary-frame (bytes [80 1 2 3])))
-                       (read-raw-frame client after-join)))))
+    (let (answer (with-socket (fn (client)
+                                (tcp/send client
+                                  (masked-text-frame "{\"topic\":\"e2e:b1\",\"event\":\"join\",\"ref\":\"j\"}"))
+                                (let (after-join (second (expect-frame client (bytes []))))
+                                  (tcp/send client (masked-binary-frame (bytes [80 1 2 3])))
+                                  (read-raw-frame client after-join)))))
       (assert= (first answer) 2)
       (assert= (second answer) (bytes [0 80 1 2 3]))))
   (test "a binary broadcast reaches a joined client as a binary frame, through handle-out"
     (register-channel "e2e:*" (fn () (live-channel-spec)))
-    (let (answer (with-socket
-                   (fn (client)
-                     (tcp/send client (masked-text-frame "{\"topic\":\"e2e:b2\",\"event\":\"join\",\"ref\":\"j\"}"))
-                     (let (after-join (second (expect-frame client (bytes []))))
-                       (broadcast-binary-to "e2e:b2" (bytes [9 9 9]))
-                       (read-raw-frame client after-join)))))
+    (let (answer (with-socket (fn (client)
+                                (tcp/send client
+                                  (masked-text-frame "{\"topic\":\"e2e:b2\",\"event\":\"join\",\"ref\":\"j\"}"))
+                                (let (after-join (second (expect-frame client (bytes []))))
+                                  (broadcast-binary-to "e2e:b2" (bytes [9 9 9]))
+                                  (read-raw-frame client after-join)))))
       (assert= (first answer) 2)
       (assert= (second answer) (bytes [9 9 9])))))
 
