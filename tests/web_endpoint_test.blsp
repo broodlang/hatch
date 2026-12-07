@@ -523,3 +523,13 @@
                            :headers))
       (assert= (get second-headers :cache-control) (get first-headers :cache-control))
       (assert= (string/starts-with? (get second-headers :cache-control) "public") true))))
+
+(describe "an app's own sockets"
+  (test "an upgrade whose path starts with a :sockets prefix goes to its handler, first"
+    (let (handler (ws-handler {:live false
+                               :channels false
+                               :sockets [["/stream/"
+                                           (fn (_sock request) [:mine (get request :path)])]]}))
+      (assert= (handler :sock {:path "/stream/a/b"}) [:mine "/stream/a/b"])))
+  (test "no sockets, no live, no channels: no handler"
+    (assert= (ws-handler {:live false :channels false}) nil)))

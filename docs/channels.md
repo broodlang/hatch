@@ -170,6 +170,25 @@ So a socket also carries binary frames, both ways, opt-in:
 A binary message has no envelope: put the routing it needs (a kind, an id) in its own first
 bytes, and in the browser set `socket.binaryType = "arraybuffer"`.
 
+## A socket of your own
+
+A channel frame is at most 64 KB and every byte of it is unmasked in Brood: right for JSON and
+small pictures, too slow and too small for a stream of video. For that, an app takes a path of its
+own and reads the socket itself:
+
+```lisp
+(web/endpoint/serve {:router app-router
+                     :sockets [["/stream/" stream-socket]]})  ; (fn (sock request) …)
+```
+
+The handler runs after the 101, in the connection's own process, the socket in binary mode.
+`http/websocket/recv-raw-frame sock buf max-bytes timeout-ms` reads one frame with its payload left
+**masked**: `[:ok fin opcode key payload remainder]` (also `[:closed]`, `[:error m]`,
+`[:other msg buf]`, `[:timeout buf]`), the 64-bit length form accepted up to `max-bytes`.
+`unmask-raw key payload` unmasks what the app must read (a short header, a text message); the
+rest goes on with its key to whatever unmasks natively (a browser's XOR, a tool). Write with
+`text-frame`, `binary-frame`, and `close-frame code reason`.
+
 ## The browser client
 
 ```js

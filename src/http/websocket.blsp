@@ -98,9 +98,18 @@
       (<= n 65535) (bytes/append [130 126 (bytes/int-> n 2) payload])
       else (bytes/append [130 127 (bytes/int-> n 8) payload]))))
 
-(defn close-frame ()
-  "Build a WebSocket connection-close frame (opcode 0x8, FIN=1, no payload)."
-  (bytes [136 0]))
+(defn close-frame (&optional (code nil) (reason ""))
+  "Build a WebSocket connection-close frame (opcode 0x8, FIN=1): no payload, or with `code` a
+  big-endian status code and a UTF-8 `reason` (cut to fit a control frame's 125 bytes), which a
+  client reads as why the server closed (RFC 6455 §5.5.1).
+
+  (hatch/http/websocket/close-frame) ;=> #b\"\\x88\\0\"
+  (bytes/at (hatch/http/websocket/close-frame 1008 \"no\") 1) ;=> 4"
+  (if (nil? code)
+    (bytes [136 0])
+    (let (text (string/->bytes reason)
+          cut (if (> (count text) 123) (bytes/slice text 0 123) text))
+      (bytes/append [136 (+ 2 (count cut)) (bytes/int-> code 2) cut]))))
 
 (defn pong-frame (payload)
   "Build a WebSocket pong frame (opcode 0xA, FIN=1) as `bytes`, echoing `payload`. The
@@ -392,3 +401,115 @@
           (recv-frame-fill sock buf (cons chunk pieces) (+ got (count chunk)) need)))
       ([:tcp-closed ^sock] [:closed])
       (other [:other other (bytes/append buf (reverse pieces))]))))
+
+; ---- raw frames: the payload left masked, for a socket that carries bulk data ----
+;
+; `parse-frame` unmasks every payload byte in Brood, which is right for the live and channel
+; sockets (small JSON frames) and far too slow for a socket carrying video: a few megabytes a
+; second at well under a microsecond a byte is seconds of CPU a second. A raw frame hands back
+; the masking key and the payload AS IT CAME, so an app unmasks only what it must read (a short
+; header, a text message: `unmask-raw`) and passes the rest on with its key, for whatever reads
+; it later (a browser's XOR, a tool) to unmask natively. The 64-bit length form is accepted, up
+; to the caller's `maxf`, since one video frame is easily past 64 KB. Fragmented messages are
+; returned frame by frame (`fin` 0 on all but the last), not reassembled.
+
+(defn raw-frame-size (buf)
+  "Total byte length (header, masking key and payload) of the first client frame in the `bytes`
+  `buf` once its length is readable, else nil. Reads the 64-bit form too.
+
+  (hatch/http/websocket/raw-frame-size (bytes [130 131 0 0 0 0 1 2 3])) ;=> 9
+  (hatch/http/websocket/raw-frame-size (bytes [130 254 1])) ;=> nil"
+  (let (buflen (count buf))
+    (if (< buflen 2)
+      nil
+      (let (plen7 (bit/and (bytes/at buf 1) 127)
+            masked (bit/shift-right (bytes/at buf 1) 7)
+            size-bytes (case plen7 126 2 127 8 0)
+            key-bytes (if (= masked 1) 4 0))
+        (cond
+          (< buflen (+ 2 size-bytes)) nil
+          (= size-bytes 0) (+ 2 key-bytes plen7)
+          else (+ 2 size-bytes key-bytes (bytes/uint buf 2 size-bytes)))))))
+
+(defn parse-raw-frame (buf maxf)
+  "One client frame from the `bytes` `buf`, its payload left masked: `[:ok fin opcode key
+  payload remainder]` (`key` the 4-byte masking key, `payload` the masked bytes, `remainder`
+  what follows), `[:incomplete]`, or `[:error msg]`. The framing rules `parse-one-frame`
+  enforces hold (masked, no reserved bits or opcodes, control frames whole and at most 125
+  bytes); a payload over `maxf` bytes is refused.
+
+  (first (hatch/http/websocket/parse-raw-frame (bytes [130 131 0 0 0 0 1 2 3]) 100)) ;=> :ok
+  (nth (hatch/http/websocket/parse-raw-frame (bytes [130 131 0 0 0 0 1 2 3]) 100) 4) ;=> #b\"\\x01\\x02\\x03\"
+  (hatch/http/websocket/parse-raw-frame (bytes [130 131 0 0]) 100) ;=> [:incomplete]
+  (first (hatch/http/websocket/parse-raw-frame (bytes [130 3 1 2 3]) 100)) ;=> :error"
+  (let (buflen (count buf))
+    (if (< buflen 2)
+      [:incomplete]
+      (let (byte0 (bytes/at buf 0)
+            byte1 (bytes/at buf 1)
+            fin (bit/shift-right byte0 7)
+            opcode (bit/and byte0 15)
+            plen7 (bit/and byte1 127)
+            size-bytes (case plen7 126 2 127 8 0))
+        (cond
+          (not (= (bit/and (bit/shift-right byte0 4) 7) 0)) [:error "websocket: reserved bits set"]
+          (not (= (bit/shift-right byte1 7) 1)) [:error "websocket: client frame not masked"]
+          (not (valid-opcode? opcode)) [:error "websocket: reserved opcode"]
+          (and (control-opcode? opcode) (= fin 0)) [:error "websocket: fragmented control frame"]
+          (and (control-opcode? opcode) (>= plen7 126))
+            [:error "websocket: control frame too large (must be <= 125 bytes)"]
+          (< buflen (+ 2 size-bytes)) [:incomplete]
+          else
+            (let (plen (if (= size-bytes 0) plen7 (bytes/uint buf 2 size-bytes))
+                  key-at (+ 2 size-bytes)
+                  start (+ key-at 4)
+                  end (+ start plen))
+              (cond
+                (> plen maxf) [:error "websocket: frame too large"]
+                (< buflen end) [:incomplete]
+                else
+                  [:ok
+                    fin
+                    opcode
+                    (bytes/slice buf key-at start)
+                    (bytes/slice buf start end)
+                    (bytes/slice buf end buflen)])))))))
+
+(defn unmask-raw (key payload)
+  "A raw frame's `payload` unmasked with its 4-byte `key` (`parse-raw-frame`): for the short
+  parts an app must read itself.
+
+  (hatch/http/websocket/unmask-raw (bytes [1 0 0 0]) (bytes [1 2 3 4 5])) ;=> #b\"\\0\\x02\\x03\\x04\\x04\""
+  (if (= (count payload) 0) payload (unmask (bytes/append key payload) 0 (count payload))))
+
+(defn recv-raw-frame (sock buf maxf timeout-ms)
+  "Block until one whole client frame has arrived on `sock` (starting from the `bytes` in
+  `buf`), its payload left masked (`parse-raw-frame`). Answers `[:ok fin opcode key payload
+  remainder]`, `[:closed]`, `[:error msg]`, `[:other msg buf2]` (another message reached the
+  mailbox: act on it and come back with `buf2`) or `[:timeout buf2]` when nothing arrived for
+  `timeout-ms`. A frame's reads are gathered and joined once (O(n))."
+  (match (parse-raw-frame buf maxf)
+    ([:incomplete] (recv-raw-fill sock buf (list) 0 (raw-frame-size buf) maxf timeout-ms))
+    (answer answer)))
+
+(defn- recv-raw-fill (sock buf pieces got total maxf timeout-ms)
+  "Gather reads until the frame's `total` bytes (nil: its length not yet readable) are in hand,
+  then parse again."
+  (if (and (not (nil? total)) (>= (+ (count buf) got) total))
+    (recv-raw-frame sock (bytes/append buf (reverse pieces)) maxf timeout-ms)
+    (receive
+      ([:tcp ^sock chunk]
+        (if (nil? total)
+          (recv-raw-frame sock (bytes/append buf (reverse (cons chunk pieces))) maxf timeout-ms)
+          (if (> total (+ maxf 14))
+            [:error "websocket: frame too large"]
+            (recv-raw-fill sock
+              buf
+              (cons chunk pieces)
+              (+ got (count chunk))
+              total
+              maxf
+              timeout-ms))))
+      ([:tcp-closed ^sock] [:closed])
+      (other [:other other (bytes/append buf (reverse pieces))])
+      (after timeout-ms [:timeout (bytes/append buf (reverse pieces))]))))

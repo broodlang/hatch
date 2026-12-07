@@ -459,6 +459,11 @@
     `:live`              — the WebSocket handler for live views (default
                            `(web/live/live-dispatcher)`); `false` for an app with no live
                            views.
+    `:sockets`           — an app's own WebSockets: `[[path-prefix handler] …]`, each
+                           `(fn (sock request) …)` handed an upgrade whose path starts with
+                           its prefix, after the 101, in the connection's own process
+                           (binary mode; read it with `http/websocket/recv-frame` or
+                           `recv-raw-frame`). Checked before the live and channel sockets.
     `:channels`          — `true` to serve `web/channel` topic sockets at `/channel/ws`
                            (default: on when the app's router registered any `(channel …)`
                            clause, off otherwise), a `(fn (conn) …)` socket-wide connect
@@ -474,16 +479,17 @@
     (get config :server {})))
 
 (defn ws-handler (config)
-  "The one ws-handler `http/server` takes, routing an upgrade by path to the live-view
-  dispatcher or the channel dispatcher.
+  "The one ws-handler `http/server` takes, routing an upgrade by path to an app's own socket,
+  the live-view dispatcher or the channel dispatcher.
 
   `http/server` takes a single handler because at the point it runs there is no router yet —
-  the 101 is answered before any route table is consulted. Two socket protocols therefore
-  have to agree on one entry point, and the path is what tells them apart: `/live/ws<path>`
-  names a view, `/channel/ws` names the multiplexed topic socket. An upgrade matching neither
-  gets no handler at all, which closes the socket."
+  the 101 is answered before any route table is consulted. Several socket protocols therefore
+  have to agree on one entry point, and the path is what tells them apart: an app's `:sockets`
+  prefix names its own, `/live/ws<path>` names a view, `/channel/ws` names the multiplexed topic
+  socket. An upgrade matching none gets no handler at all, which closes the socket."
   (let (live (get config :live :default)
         live-fn (if (= live :default) (web/live/live-dispatcher) (if live live nil))
+        sockets (vec (get config :sockets []))
         channels (get config :channels :default)
         ;; Default on only if the app actually registered a channel. An app with no
         ;; `(channel …)` clause should not be answering upgrades on a URL it has nothing
@@ -510,11 +516,13 @@
                       (= channels true) (web/channel/channel-dispatcher)
                       ;; anything else is the connect guard itself
                       else (web/channel/channel-dispatcher channels)))
-    (if (and (nil? live-fn) (nil? channels-fn))
+    (if (and (nil? live-fn) (nil? channels-fn) (empty? sockets))
       nil
       (fn (sock request)
-        (let (path (get request :path ""))
+        (let (path (get request :path "")
+              own (seq/find sockets (fn (entry) (string/starts-with? path (first entry)))))
           (cond
+            own ((second own) sock request)
             (and channels-fn (string/starts-with? path web/channel/*channel-ws-prefix*))
               (channels-fn sock request)
             live-fn (live-fn sock request)
