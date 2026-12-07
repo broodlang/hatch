@@ -32,7 +32,7 @@
   2026-11. An app's own `:watchdog` settings win; `:watchdog false` turns it off. An
   adaptor without a watchdog ignores the key.
 
-    (watched {:size 2 :watchdog false})   ;=> {:size 2 :watchdog false}"
+    (hatch/web/repo/watched {:size 2 :watchdog false})   ;=> {:size 2 :watchdog false}"
   (let (settings (get opts :watchdog {}))
     (if (= settings false)
       opts
