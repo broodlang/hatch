@@ -22,7 +22,7 @@
   (:alias web/bundled-client)
   ; ensure-supervised — the reload registry runs under a supervisor (docs/robustness.md)
   (:alias web/registry)
-  ; global-name / register / unmatched-message — the load-time path → view table
+  ; register / table / unmatched-message — the load-time path → view table
   (:alias web/route-table)
   ; emit — surface a raising view handler as a [:hatch :live :exception] event
   (:alias telemetry))
@@ -165,8 +165,8 @@
 (defn- live-registry ()
   "The reload-registry pid — the supervised `:hatch-live`, started (idempotently, via the
   supervisor's `:name`) on first use or after a teardown, waiting through the async-start
-  window. The route table is deliberately NOT here: it is a global (`*live-routes*`), because
-  a supervisor cannot carry load-time state across a startup image."
+  window. The route table is deliberately NOT here: it is rows in std's registry
+  (`live-routes-id`), because a supervisor cannot carry load-time state across a startup image."
   (web/registry/ensure-supervised :hatch-live-sup reload-registry-children :hatch-live))
 
 ; Start the supervised reload registry at module load, so it owns its name before any
@@ -995,13 +995,11 @@
 
 ; ---- live-route registry: path → view value, for router-driven WS dispatch ----
 ; `(live path module)` in `defrouter` registers the view's value here at load; the
-; server's single ws-handler (`live-dispatcher`) looks the path up per connection. A global
-; rather than a process, so it survives a startup image — see web/route-table. `defonce`, so
-; hot-reloading THIS module keeps the routes an app already registered.
+; server's single ws-handler (`live-dispatcher`) looks the path up per connection. Rows in
+; std's registry, not a process or a global of this module's, so a startup image carries
+; them, its partial rebuilds included — see web/route-table.
 
-(defonce *live-routes* {})
-
-(def- live-routes-global-name (web/route-table/global-name (reflect/current-ns) "*live-routes*"))
+(def- live-routes-id :hatch/live-routes)
 
 (def- *unrouted-wording*
   {:tag "live"
@@ -1018,14 +1016,11 @@
   group). Views in the same group can live-navigate between each other; crossing groups forces
   a full reload — the auth boundary. `(live path module …)` calls this at load; idempotent,
   so a hot reload just re-puts. Returns nil."
-  (web/route-table/register live-routes-global-name
-    (fn () *live-routes*)
-    path
-    {:view view :session session}))
+  (web/route-table/register live-routes-id path {:view view :session session}))
 
 (defn lookup-live (path)
   "The registry entry `{:view :session}` for `path`, or nil if no live view is there."
-  (get *live-routes* path))
+  (get (web/route-table/table live-routes-id) path))
 
 (defn- live-ws-path (req-path)
   "The app path a `/live/ws<path>` WebSocket URL targets. brood_live.js connects to
@@ -1054,7 +1049,7 @@
         (start-session sock request entry)
         (do
           (web/route-table/warn-unmatched (unrouted-live-message (get request :path)
-                                            (keys *live-routes*)))
+                                            (keys (web/route-table/table live-routes-id))))
           (tcp/close sock))))))
 
 ; ---- deflive macro ----

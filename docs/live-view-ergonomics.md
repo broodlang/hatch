@@ -54,12 +54,14 @@ The view module then contains only imports + `deflive` + domain functions — no
   clauses as its ops (`view-mount`, `view-render`, `view-handle-event`, and whichever optional
   ones the view writes; the rest keep the ability's provided defaults). A view written by
   hand is the same record and an impl of the three required ops.
-- **Live-route registry** (`web/live`) — a `defonce` global (`*live-routes*`) holding a
-  `path → {:view :session}` map. The router registers at load (`register-live`); the worker looks
-  paths up per connection (`lookup-live`). A global, not a process: globals are already
-  shared across green processes, and load-time state has to survive a startup image, which
-  no process does (see the 0.21.1 entry in `roadmap.md` — it was a process, and every live
-  view broke on an app's second run).
+- **Live-route registry** (`web/live`) — rows in std's `registry` (id `:hatch/live-routes`),
+  a `path → {:view :session}` map. The router registers at load (`register-live`); the worker
+  looks paths up per connection (`lookup-live`). Not a process: load-time state has to survive
+  a startup image, which no process does (see the 0.21.1 entry in `roadmap.md` — it was a
+  process, and every live view broke on an app's second run). Not a `defonce` of web/live's
+  own either: a partial rebuild that reloads the router but not web/live copied web/live's
+  image section as the first build left it, so the rows were lost on every imaged boot after.
+  std's registry rides the image's root section, written whole every time (`web/route-table`).
 - **`live-dispatcher`** (`web/live`) — the server's single ws-handler. brood_live.js
   connects to `/live/ws` + the page's `data-live` path, so `/live/ws/counter` strips to
   `/counter` (`live--ws-path`), which is looked up in the registry and run via the

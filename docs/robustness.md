@@ -97,10 +97,13 @@ Without these the server is trivially exhausted by a single bad client.
   The **route** table used to be supervised here too, mirrored to a `:hatch-live-routes-vault`
   and re-seeded from it on restart. In 0.21.1 it stopped being a process at all: it is
   load-time state, and the thing that was actually destroying it was not a crash but a
-  startup image, which no supervisor can survive. A `defonce` global answers both at once,
+  startup image, which no supervisor can survive. A `defonce` global answered both at once,
   so the vault and its two supervisor children are gone (roadmap, 0.21.1). The lesson
-  generalises — supervise *runtime* state; anything written once at load belongs in a
-  global, where the image can carry it.
+  generalises — supervise *runtime* state; anything written once at load belongs where the
+  image can carry it. That turned out to be std's `registry`, not a `defonce` of the module's
+  own: a partial rebuild copies an unchanged module's image section as it was, so rows a
+  reloaded router wrote into web/live's or web/channel's global were gone on the next imaged
+  boot. The registry rides the image's root section, written whole (`web/route-table`).
 
   (Note: the old registry tests passed under the default and `-j2+` runners but failed
   under `nest test --max-parallel 1`. That was a **brood runtime bug**, not this code: with

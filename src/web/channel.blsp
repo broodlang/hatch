@@ -67,7 +67,7 @@
   ; the same keepalive/reaper, so a channel socket is protected from a black-holed peer for free
   (:alias web/socket)
   (:alias web/pubsub)
-  ; global-name / register / unmatched-message — the load-time pattern → channel table
+  ; register / table / unmatched-message — the load-time pattern → channel table
   (:alias web/route-table)
   ; clause / dispatch-match / optional-defn — defchannel's expansion, shared with deflive
   (:alias web/macro-helpers :as macro)
@@ -215,14 +215,10 @@
 
 ; ---- the channel registry: pattern → spec thunk ----
 ;
-; A global written once at load by the router's `(channel …)` clauses, for the reason
-; web/live's route table is one: load-time state must live somewhere a startup image
-; (ADR-218) can carry it — see web/route-table.
+; Rows written at load by the router's `(channel …)` clauses, kept where a startup image
+; (ADR-218) carries them whole, its partial rebuilds included — see web/route-table.
 
-(defonce *channel-routes* {})
-
-(def- channel-routes-global-name
-  (web/route-table/global-name (reflect/current-ns) "*channel-routes*"))
+(def- channel-routes-id :hatch/channel-routes)
 
 (def- *unjoinable-wording*
   {:tag "channel"
@@ -237,14 +233,11 @@
   "Register channel `spec-fn` (a 0-arg spec thunk) for topics matching `pattern`. The
   router's `(channel pattern module)` clause calls this at load; idempotent, so a hot reload
   just re-puts. Returns nil."
-  (web/route-table/register channel-routes-global-name
-    (fn () *channel-routes*)
-    pattern
-    {:spec spec-fn :pattern pattern}))
+  (web/route-table/register channel-routes-id pattern {:spec spec-fn :pattern pattern}))
 
 (defn channel-table ()
   "A snapshot of the `pattern → entry` table (mostly for tests and diagnostics)."
-  *channel-routes*)
+  (web/route-table/table channel-routes-id))
 
 (defn unjoinable-channel-message (topic known)
   "Why `topic` cannot be joined, given the `known` registered patterns. Pure, so the wording
@@ -258,12 +251,13 @@
 
 (defn- warn-unjoinable-channel! (topic)
   "Log `unjoinable-channel-message` when a join finds no channel. Dev only."
-  (web/route-table/warn-unmatched (unjoinable-channel-message topic (keys *channel-routes*))))
+  (web/route-table/warn-unmatched (unjoinable-channel-message topic (keys (channel-table)))))
 
 (defn lookup-channel (topic)
   "The registry entry `{:spec :pattern}` serving `topic`, or nil if no channel covers it."
-  (let (pattern (best-match (vec (keys *channel-routes*)) topic))
-    (if pattern (get *channel-routes* pattern) nil)))
+  (let (table (channel-table)
+        pattern (best-match (vec (keys table)) topic))
+    (if pattern (get table pattern) nil)))
 ; ---- broadcasting ----
 
 (defn broadcast (socket event payload)

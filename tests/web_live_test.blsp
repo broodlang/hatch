@@ -7,6 +7,8 @@
   (:use web/socket :only [json-str json-decode send-info])
   (:use web/template)
   (:use web/conn)
+  ; lookup — the std registry the route table's rows live in
+  (:alias registry)
   (:use test))
 
 (defn client-js-conn ()
@@ -222,13 +224,14 @@
               (assert= (get e :session) :customer)))
           (after 2000 (assert= :no-reply :a-reply))))))
 
-  ; What an image restore replays: the module's globals come back, and nothing re-runs. A
-  ; table reachable only through the module's own global is therefore a table the image
-  ; carries. `*live-routes*` is that global — read it directly, with no registrar in sight.
-  :isolated (test "the entries live in the module global an image would carry"
+  ; What an image restore replays: the globals come back, and nothing re-runs. The rows have
+  ; to be in std's registry, which the image writes whole into its root section on every
+  ; rebuild, partial ones included — a global of web/live's own was copied stale by a partial
+  ; rebuild (see web/route-table). Read the registry directly, with no registrar in sight.
+  :isolated (test "the entries live in std's registry, which an image carries whole"
     (do
       (register-live "/image-test" (routed-view) :customer)
-      (assert= (get (get *live-routes* "/image-test") :session) :customer))))
+      (assert= (get (registry/lookup :hatch/live-routes "/image-test") :session) :customer))))
 
 (describe "reload broadcast"
   ; notify-reload fans a [:reload] out to every registered session via the :hatch-live

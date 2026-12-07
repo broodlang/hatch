@@ -1,0 +1,76 @@
+;; `web/route-table` — where the router's `(live …)` and `(channel …)` clauses keep their rows,
+;; and whether a startup image brings them back.
+;;
+;; The image case runs real `nest run`s on a scratch app, because the bug it pins lived in
+;; no single function: a router edited after the app's first build reloads in a partial
+;; rebuild (brood ADR-419) while web/channel does not, and the image that rebuild wrote kept
+;; web/channel's section — and the `defonce` table in it — as the FIRST build left it. That
+;; run joined fine; every imaged run after it answered every join "no such channel".
+(defmodule web-route-table-test
+  (:alias web/route-table)
+  (:use test))
+
+(describe "the route tables"
+  (test "a registered row is read back, under its own table only"
+    (web/route-table/register :hatch/route-table-test-a "k" {:v 1})
+    (assert= (get (web/route-table/table :hatch/route-table-test-a) "k") {:v 1})
+    (assert= (get (web/route-table/table :hatch/route-table-test-b) "k") nil))
+  (test "a table nothing registered into is empty, not nil"
+    (assert= (web/route-table/table :hatch/route-table-never-written) {})))
+
+;; ---- the startup image -----------------------------------------------------
+
+(def- *router-without-channel*
+  "(defmodule web/routes (:use web/router))
+(defrouter router (get \"/\" (fn (conn) conn)))
+")
+
+(def- *router-with-channel*
+  "(defmodule web/routes (:use web/router))
+(defrouter router (get \"/\" (fn (conn) conn)) (channel \"room:*\" web/channels/room))
+")
+
+(defn- write-app (dir)
+  "A scratch app depending on this hatch: a channel module, a router without its clause yet,
+  and a `main` printing the channel table's patterns."
+  (file/mkdir (str dir "/src/web/channels"))
+  (file/spit (str dir "/project.blsp")
+    (str "(project :name \"routeimage\" :version \"0.1.0\" :dependencies [[hatch :path "
+      (pr-str project/*root*)
+      "]])\n"))
+  (file/spit (str dir "/src/web/channels/room.blsp")
+    "(defmodule web/channels/room (:use web/channel))
+(defchannel (join (topic params socket) [:ok socket]))
+")
+  (file/spit (str dir "/src/web/routes.blsp") *router-without-channel*)
+  (file/spit (str dir "/src/main.blsp")
+    "(defmodule main (:alias web/channel) (:alias web/routes))
+(defn main () (io/puts (str \"TABLE \" (pr-str (vec (keys (web/channel/channel-table)))))))
+"))
+
+(defn- table-printed (dir)
+  "Run the app in `dir` and answer the line its `main` printed."
+  (let (result (os/cmd "nest" ["run"] {:cwd dir :timeout-ms 120000})
+        lines (seq/filter (string/split (get result :stdout) "\n")
+                (fn (line) (string/starts-with? line "TABLE ")))
+        line (first lines))
+    (or line (str "no TABLE line; exit " (get result :exit) ": " (get result :stderr)))))
+
+(describe "the channel table and the startup image"
+  (test "a clause added after the first build is still there on the imaged boots after"
+    (let (dir (str (or (os/env "TMPDIR") "/tmp") "/hatch-route-image-" (os/now-ns)))
+      (try
+        (do
+          (write-app dir)
+          ;; the first build, and its image, with no channel at all
+          (assert= (table-printed dir) "TABLE []")
+          ;; the router gains its clause: a partial rebuild reloads it and writes the image
+          (file/spit (str dir "/src/web/routes.blsp") *router-with-channel*)
+          (assert= (table-printed dir) "TABLE [\"room:*\"]")
+          ;; an imaged boot: nothing re-runs the clause, so the image must carry the row
+          (assert= (table-printed dir) "TABLE [\"room:*\"]")
+          ;; and a clause taken out is gone from the image too, not kept stale
+          (file/spit (str dir "/src/web/routes.blsp") *router-without-channel*)
+          (assert= (table-printed dir) "TABLE []")
+          (assert= (table-printed dir) "TABLE []"))
+        (finally (os/cmd "rm" ["-rf" dir]))))))

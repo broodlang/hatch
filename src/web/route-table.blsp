@@ -2,38 +2,40 @@
   "The load-time route tables behind hatch's two socket dispatchers: web/live's path → view
   table and web/channel's topic pattern → channel table.
 
-  Both are written once at load, by the router's `(live …)` and `(channel …)` clauses, and
-  both are GLOBALS rather than processes, for a reason that is load-bearing rather than a
-  style call: a process does not survive a **startup image** (ADR-218). An imaged boot re-runs
-  no module top-level, so a registry process came back empty — every live view answered its
-  upgrade by closing the socket, and every join answered \"no such channel\" — on the second
-  run of an app that worked on the first. A global's value travels in the image with the
-  module that defines it.
+  Both are written at load, by the router's `(live …)` and `(channel …)` clauses, and both
+  are rows in std's `registry` rather than anything hatch owns, for a reason that is
+  load-bearing rather than a style call: the **startup image** (ADR-218). An imaged boot
+  re-runs no module top-level, so the router's clauses do not register again; the table has
+  to come back from the image already filled.
 
-  This module holds what the two tables have in common: finding the exact symbol the owning
-  `defonce` bound, updating it atomically, and the diagnostic for a miss.")
+  Two earlier homes failed that in turn. A registry PROCESS came back empty on every imaged
+  boot (0.21.1: every live view closed its socket, every join answered \"no such channel\").
+  A `defonce` global in web/live or web/channel travelled in that module's image section, but a
+  partial rebuild (ADR-419: an edited router reloads, the unchanged web/channel does not)
+  copies the unchanged module's section as it was, so the rows the reloaded router wrote were
+  in that run and gone from the next: an app whose router gained a clause after its first build
+  answered every join \"no such channel\" on every imaged boot after. std's
+  `registry/*registries*` rides the image's root section, written whole on every rebuild, and
+  each row is credited to the module whose load wrote it, so a rebuild that reloads the router
+  takes back its old rows before it registers the new ones.
 
-(defn global-name (namespace base)
-  "The symbol a `defonce` of `base` (e.g. `\"*live-routes*\"`) actually binds, given the
-  loading module's `namespace` — call it at load with `(reflect/current-ns)`, where that is the
-  module being loaded.
+  This module holds what the two tables have in common: the table under its registry id,
+  writing a row, and the diagnostic for a miss."
+  ; put / entries — the image-carried, per-writer registry tables (std)
+  (:alias registry))
 
-  Neither spelling a literal would give is right. A bare `*live-routes*` names a ROOT global
-  that does not exist, so the compare-and-swap in `register` can never succeed and retries
-  forever — a hang, not an error. A hand-written `web/live/*live-routes*` misses hatch's package
-  prefix and quietly registers into a SECOND, unread global.
-
-  (hatch/web/route-table/global-name nil \"*t*\") ;=> '*t*
-  (hatch/web/route-table/global-name 'hatch/web/live \"*t*\") ;=> 'hatch/web/live/*t*"
-  ;; nil means the module was loaded at root, where the bare name IS the binding.
-  (if (nil? namespace) (symbol base) (symbol (str (->string namespace) "/" base))))
-
-(defn register (table-name current key entry)
-  "Put `entry` under `key` in the global named `table-name` (from `global-name`), atomically
-  against a concurrent registration. `current` is a 0-arg thunk reading the table, from the
-  module that owns it. Idempotent, so a hot reload just re-puts. Returns nil."
-  (%registry-swap! table-name current (fn (table) (assoc table key entry)))
+(defn register (table-id key entry)
+  "Put `entry` under `key` in the route table `table-id` (a registry id such as
+  `:hatch/channel-routes`), atomically against a concurrent registration. Idempotent, so a
+  hot reload just re-puts. Returns nil."
+  (registry/put table-id key entry)
   nil)
+
+(defn table (table-id)
+  "The route table `table-id` as a `key → entry` map, `{}` before anything registered.
+
+  (hatch/web/route-table/table :hatch/route-table-example) ;=> {}"
+  (registry/entries table-id))
 
 (defn unmatched-message (wording key known)
   "Why `key` matched nothing, given the `known` registered keys. `wording` supplies the nouns:
