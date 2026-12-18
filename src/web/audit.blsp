@@ -19,7 +19,7 @@
   element. Every one of them is written to have no false positives rather than to catch
   everything: a lint that cries wolf is a lint people stop reading, so each rule declines
   to judge whatever it cannot prove."
-  (:use web/conn)
+  (:load web/conn)
   ; dev? — the one place $HATCH_ENV is read
   (:alias web/env)
   ; *block-id* — the JSON block a page's tool declarations are rendered into

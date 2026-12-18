@@ -8,7 +8,7 @@
 ;; Nothing raised; the symptom is frames that should not exist, so the test counts frames.
 (defmodule web-live-navigate-test
   (:use web/live)
-  (:use http/websocket)
+  (:load http/websocket)
   (:use test))
 
 ;; A hand-written component — a record and an impl, under the name a `(component this-module …)`

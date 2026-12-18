@@ -1,7 +1,7 @@
 ;; format-response returns an ADR-139 iolist of `bytes` leaves (or a bare `bytes` value for a
 ;; bodyless/HEAD response) — tcp/send UTF-8-encodes a *string* leaf (ADR-141), so the leaves
 ;; are pre-encoded bytes. `rtext` flattens and decodes it back to text for the assertions.
-(defmodule http-response-test (:use http/response) (:use http/websocket) (:use test))
+(defmodule http-response-test (:use http/response) (:load http/websocket) (:use test))
 
 (defn rtext (out)
   "Flatten a format-response iolist (or bytes) and decode to text for assertions."

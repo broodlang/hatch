@@ -8,7 +8,7 @@
   (:alias web/streams :as streams)
   (:use web/live)
   (:alias web/template)
-  (:use http/websocket)
+  (:load http/websocket)
   (:use test))
 
 (defn msg (id body) {:id id :body body})

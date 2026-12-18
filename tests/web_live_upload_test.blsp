@@ -10,7 +10,7 @@
   (:use web/live)
   (:alias web/socket)
   (:alias web/template)
-  (:use http/websocket)
+  (:load http/websocket)
   (:use test))
 
 (def spool-dir "/tmp/hatch-live-upload-test")

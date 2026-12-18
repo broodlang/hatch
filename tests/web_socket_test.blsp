@@ -4,7 +4,7 @@
 ;; up; this file pins what the step answers and what it handles without answering.
 (defmodule web-socket-test
   (:use web/socket)
-  (:use http/websocket)
+  (:load http/websocket)
   (:use test))
 
 (defn- loopback ()

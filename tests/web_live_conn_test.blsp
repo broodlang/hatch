@@ -14,7 +14,7 @@
   (:alias web/csrf)
   (:alias web/session)
   (:alias web/conn)
-  (:use http/websocket)
+  (:load http/websocket)
   ; statics-fingerprint — the reconnect negotiation the cases below drive
   (:alias web/parts)
   (:use test))

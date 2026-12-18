@@ -10,7 +10,7 @@
 ;; that watches for the ping on the wire rather than one that inspects the wiring.
 (defmodule web-live-watchdog-test
   (:use web/live)
-  (:use http/websocket)
+  (:load http/websocket)
   ; *ws-ping-ms* — the watchdog interval the end-to-end case shortens
   (:alias web/socket)
   (:use test))
